@@ -22,6 +22,7 @@ function session(n: number, tailReplied = true) {
 	if (tailReplied) m.push(say("seen"));
 	return m;
 }
+const pruneOf = (m: any[], s: string) => replaceReadImages(m, s)!;
 const blocks = (ms: any[]) => ms.flatMap((m) => (Array.isArray(m.content) ? m.content : []));
 const imageCount = (ms: any[]) => blocks(ms).filter((b: any) => b.type === "image").length;
 const texts = (ms: any[]) => blocks(ms).filter((b: any) => b.type === "text").map((b: any) => b.text);
@@ -123,4 +124,43 @@ test("image from a tool other than read, with no path, is also stored", () => {
 	const out = replaceReadImages(m, s)!;
 	assert.equal(imageCount(out), 0);
 	assert.ok(readFileSync(join(s, `${sha("shot").slice(0, 32)}.png`)).equals(png("shot")));
+});
+
+// --- `pi @file` attachments: pi writes <file name="ABS"></file> into the user text next to the image block ---
+const attach = (paths: string[], extra: any[] = [], tail = "describe them") => ({
+	role: "user",
+	content: [{ type: "text", text: `${paths.map((p) => `<file name="${p}"></file>\n`).join("")}${tail}` }, ...extra],
+	timestamp: 5,
+});
+
+test("@file attachment: placeholder points at the original path, nothing is stored", () => {
+	const s = store();
+	const m: any[] = [attach(["/data/a.png"], [img("a")]), say("ok"), { role: "user", content: [], timestamp: 6 }];
+	const out = pruneOf(m, s);
+	assert.equal(imageCount(out), 0);
+	const ph = texts(out).find((t) => t.includes("sha256:"))!;
+	assert.ok(ph.includes('Source: "/data/a.png".') && ph.includes('To see it again: read "/data/a.png"'));
+	assert.ok(!ph.includes("Stored copy"));
+	assert.throws(() => statSync(s), "store directory is not even created");
+	assert.deepEqual(JSON.stringify(out), JSON.stringify(pruneOf(m, store())), "deterministic");
+});
+
+test("@file attachments: several images map in order and skip text-file tags", () => {
+	const s = store();
+	const user = { role: "user", content: [{ type: "text", text: '<file name="/d/one.png"></file>\n<file name="/d/notes.txt">\nhello\n</file>\n<file name="/d/two.png">resized</file>\ngo' }, img("one"), img("two")], timestamp: 5 };
+	const out = pruneOf([user, say("ok"), { role: "user", content: [], timestamp: 6 }], s);
+	const t = texts(out);
+	assert.ok(t.find((x) => x.includes(`sha256:${sha("one").slice(0, 12)}`))!.includes('Source: "/d/one.png"'));
+	assert.ok(t.find((x) => x.includes(`sha256:${sha("two").slice(0, 12)}`))!.includes('Source: "/d/two.png"'));
+	assert.ok(t.some((x) => x.includes("hello")), "text file content untouched");
+});
+
+test("@file attachment with an ambiguous mapping falls back to the store (never a guessed path)", () => {
+	const s = store();
+	// two image tags but only one image block (the other attachment failed to process in pi)
+	const m: any[] = [attach(["/d/x.png", "/d/y.png"], [img("x")]), say("ok"), { role: "user", content: [], timestamp: 6 }];
+	const out = pruneOf(m, s);
+	const ph = texts(out).find((x) => x.includes("sha256:"))!;
+	assert.ok(ph.includes("Stored copy") && !ph.includes("/d/x.png\"."));
+	assert.ok(readFileSync(join(s, `${sha("x").slice(0, 32)}.png`)).equals(png("x")));
 });

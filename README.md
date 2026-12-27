@@ -38,7 +38,8 @@ If nothing changes the hook returns `undefined` and the request is sent untouche
 Source of the path in the placeholder:
 
 - **`read` tool result** — the `path` argument of the matching `read` tool call. Nothing is written to disk.
-- **Everything else** (user paste/attachment, other tools such as screenshot MCP servers) — the image bytes are first saved to the store (below) and the placeholder points at that copy.
+- **`pi @file.png` attachments** — the path from the `<file name="…">` tag pi writes next to the image in the same user message (matched by order, only when the number of image tags equals the number of image blocks; otherwise falls through to the next case). Nothing is written to disk.
+- **Everything else** (SDK/RPC images, other tools such as screenshot MCP servers) — the image bytes are first saved to the store (below) and the placeholder points at that copy.
 
 Text next to the image is untouched. In particular the line pi puts into a `read` result (`Read image file x.png [image/png]`) stays, and so does everything the model itself said about the image in its own reply.
 
@@ -87,7 +88,7 @@ Trade-off: there is no "keep the newest N images" buffer, so even the image the 
 - **No "one more look".** A follow-up question about an image the model just saw (compare, zoom, coordinates) needs a re-read. For long "act on the screenshot" loops, every step costs an extra `read`.
 - **Re-read can fail.** If the original file was edited, moved or deleted (temporary screenshots, generated images), `read` returns something else or an error. The hash can hint that the content changed, but it is over the resized bytes, so it cannot be compared with the file directly. Relative paths depend on the working directory not changing.
 - **Persistent, unencrypted copies** of user images (see above). No cleanup command.
-- **`@file` attachments** are written by pi into the prompt text; the extension does not parse that, so such an image is treated as a user image and stored (a duplicate of a file that exists on disk).
+- **Images pasted with Ctrl+V** are saved by pi to a temporary file (`<os tmpdir>/pi-clipboard-<uuid>.png`) and only the path is put in the prompt; the model sees the image when it `read`s that path, so the placeholder points at that path and nothing is copied. The system may delete temporary files later, after which the re-read fails (see "Re-read can fail").
 - **"Assistant message after it" is a proxy for "the model saw it".** An errored or aborted reply also counts.
 - **Only the `openai-completions` wire format was tested end to end.** Anthropic, Responses and Gemini paths are untested; the hook runs on pi's unified message layer and only swaps image blocks, so they should behave the same, but this is inference.
 - Cache behaviour was checked on request bodies (shared prefix), not against a real provider's cached-token counters.
@@ -116,7 +117,7 @@ Closest in spirit: [`LiHtCocoa/pi-image-context`](https://github.com/LiHtCocoa/p
 ## Development
 
 ```bash
-npm test                      # 8 unit tests, node --test (Node >= 22.19 runs .ts natively)
+npm test                      # 11 unit tests, node --test (Node >= 22.19 runs .ts natively)
 bash test/e2e/run.sh basic    # needs `pi` on PATH; mock provider, no real API calls
 ```
 

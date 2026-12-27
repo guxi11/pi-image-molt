@@ -15,7 +15,9 @@
  *   - sha256 is over the decoded bytes of the image AS SENT TO THE MODEL (pi may have resized it, so it is not
  *     necessarily the hash of the file on disk). Use it to recognise "same image", not to verify the file.
  *   - `read` results: path comes from the matching assistant toolCall arguments (`path`).
- *   - Images with no file source (user paste / upload / @file attachment pasted as data): the bytes are first
+ *   - `pi @file.png` attachments (user message): path from the `<file name="...">` tag pi writes next to the image
+ *     (see attachedImagePaths); nothing is stored.
+ *   - Images with no file source (user paste / upload / SDK or RPC images): the bytes are first
  *     written to a content-addressed store, <store>/<sha256-first-32-hex>.<ext>, and the placeholder points
  *     there, so "read <store path>" gets the image back. Same bytes -> same file (dedup).
  *   - "read result" (the text pi puts next to the image in a read tool result, e.g. "Read image file x.png
@@ -106,6 +108,21 @@ export function persist(store: string, hash: string, mime: string | undefined, b
 	}
 }
 
+/**
+ * Original file paths of the image blocks in a user message that came from `pi @file.png` (CLI attachments).
+ * pi writes one `<file name="ABS_PATH">BODY</file>` per attached file into the message text: BODY is empty (or
+ * processing hints) for an image and starts with "\n" for a text file. The i-th image block maps to the i-th
+ * non-text-file tag, but only when the counts are equal; otherwise (an attachment that failed to process, hand-typed
+ * tags, ...) the mapping is ambiguous and we return undefined rather than point at a wrong file.
+ */
+export function attachedImagePaths(blocks: Block[]): string[] | undefined {
+	const nImages = blocks.filter((b) => b.type === "image").length;
+	if (nImages === 0) return undefined;
+	const text = blocks.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+	const tags = [...text.matchAll(/<file name="([^"\n]+)">([\s\S]*?)<\/file>/g)].filter((m) => !m[2]!.startsWith("\n")).map((m) => m[1]!);
+	return tags.length === nImages ? tags : undefined;
+}
+
 /** Pure of hidden state. Returns a new message list, or undefined if nothing changes. */
 export function replaceReadImages(messages: Msg[], store: string): Msg[] | undefined {
 	const lastAssistant = messages.reduce((acc, m, i) => (m.role === "assistant" ? i : acc), -1);
@@ -117,11 +134,14 @@ export function replaceReadImages(messages: Msg[], store: string): Msg[] | undef
 		const blocks = asBlocks(m);
 		if (!blocks) continue;
 		let content: Block[] | undefined;
+		const attached = m.role === "user" ? attachedImagePaths(blocks) : undefined;
+		let imageNo = -1;
 		blocks.forEach((b, bi) => {
+			if (b.type === "image") imageNo++;
 			if (b.type !== "image" || typeof b.data !== "string") return;
 			const bytes = Buffer.from(b.data, "base64");
 			const hash = createHash("sha256").update(bytes).digest("hex");
-			let source = m.role === "toolResult" && m.toolCallId ? paths.get(m.toolCallId) : undefined;
+			let source = m.role === "toolResult" && m.toolCallId ? paths.get(m.toolCallId) : attached?.[imageNo];
 			let note = "";
 			if (!source) {
 				source = persist(store, hash, b.mimeType, bytes);
