@@ -1,0 +1,35 @@
+{
+	"name": "pi-image-prune",
+	"version": "0.1.0",
+	"description": "Pi extension: once the model has answered, swap each image in the request for a text placeholder (hash, source path, re-read hint). Session file is never modified.",
+	"license": "MIT",
+	"type": "module",
+	"engines": {
+		"node": ">=22.19"
+	},
+	"files": [
+		"src/",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"test": "node --test test/unit.test.ts"
+	},
+	"keywords": [
+		"pi-package",
+		"pi",
+		"pi-extension",
+		"images",
+		"context",
+		"screenshots"
+	],
+	"pi": {
+		"extensions": [
+			"./src/image-prune.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}
