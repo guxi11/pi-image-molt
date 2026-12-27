@@ -1,5 +1,5 @@
 /**
- * read-once-images — pi extension (tested against pi 1.12.0). Full docs: README.md.
+ * image-molt — pi extension (tested against pi 1.12.0). Full docs: README.md.
  *
  * WHAT
  *   As soon as the model has replied to a request that carried an image, that image's base64 is replaced by
@@ -23,7 +23,7 @@
  *     What the model said about the image lives in its own assistant message and is also untouched.
  *
  * PERSISTENCE (read this: it is a durable write)
- *   Store = $PI_READ_ONCE_IMAGES_STORE, else <agent dir>/read-once-images where agent dir = $PI_CODING_AGENT_DIR or
+ *   Store = $PI_IMAGE_MOLT_STORE, else <agent dir>/image-molt where agent dir = $PI_CODING_AGENT_DIR or
  *   ~/.pi/agent. Dir mode 0700, files 0600, atomic write (temp + rename), size checked after write.
  *   Images stay on disk until you delete them: sensitive screenshots/pastes persist there. The write happens
  *   BEFORE the replacement and must succeed; if it fails the image is KEPT in the request (never lose an image
@@ -47,10 +47,10 @@
  *   Trade-off vs a "keep newest N" rule: the model cannot look at an image again without a re-read, even the one
  *   it just looked at; each re-read costs a tool call plus image tokens.
  *
- * CONFIG (env): PI_READ_ONCE_IMAGES=0 disables; PI_READ_ONCE_IMAGES_STORE=<dir> store path;
- *   PI_READ_ONCE_IMAGES_LOG=<file> appends one JSON line per request that changed (for tests).
+ * CONFIG (env): PI_IMAGE_MOLT=0 disables; PI_IMAGE_MOLT_STORE=<dir> store path;
+ *   PI_IMAGE_MOLT_LOG=<file> appends one JSON line per request that changed (for tests).
  *
- * RUN: pi -e ./src/read-once-images.ts   (or .pi/extensions/, or `pi install` this package)
+ * RUN: pi -e ./src/image-molt.ts   (or .pi/extensions/, or `pi install` this package)
  *
  * KNOWN LIMITS
  *   - "assistant message after it" is the only signal that the model has seen the image; an errored/aborted
@@ -72,7 +72,7 @@ type Msg = { role: string; content?: unknown; toolCallId?: string; timestamp?: n
 
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
-export const defaultStore = () => process.env.PI_READ_ONCE_IMAGES_STORE ?? join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "read-once-images");
+export const defaultStore = () => process.env.PI_IMAGE_MOLT_STORE ?? join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "image-molt");
 
 const asBlocks = (m: Msg): Block[] | undefined =>
 	(m.role === "user" || m.role === "toolResult") && Array.isArray(m.content) ? (m.content as Block[]) : undefined;
@@ -140,9 +140,9 @@ export function replaceReadImages(messages: Msg[], store: string): Msg[] | undef
 	return out;
 }
 
-export default function readOnceImages(pi: ExtensionAPI) {
-	if (process.env.PI_READ_ONCE_IMAGES === "0") return;
-	const logFile = process.env.PI_READ_ONCE_IMAGES_LOG;
+export default function imageMolt(pi: ExtensionAPI) {
+	if (process.env.PI_IMAGE_MOLT === "0") return;
+	const logFile = process.env.PI_IMAGE_MOLT_LOG;
 	pi.on("context", (event) => {
 		const next = replaceReadImages(event.messages as unknown as Msg[], defaultStore());
 		if (!next) return undefined;

@@ -7,9 +7,9 @@
 set -u
 # if you use an HTTP proxy, the mock (loopback) must bypass it
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
-HERE=$(cd "$(dirname "$0")" && pwd); EXT=${EXT_PATH:-$(cd "$HERE/../.." && pwd)/src/read-once-images.ts}   # EXT_PATH: test another copy, e.g. an installed package
+HERE=$(cd "$(dirname "$0")" && pwd); EXT=${EXT_PATH:-$(cd "$HERE/../.." && pwd)/src/image-molt.ts}   # EXT_PATH: test another copy, e.g. an installed package
 name=$1; shift
-T=${TMPDIR:-/tmp}/pi-read-once-images-$name; rm -rf "$T"; mkdir -p "$T/work" "$T/agent" "$T/sessions"
+T=${TMPDIR:-/tmp}/pi-image-molt-$name; rm -rf "$T"; mkdir -p "$T/work" "$T/agent" "$T/sessions"
 PORT=$((18700 + RANDOM % 200))
 node "$HERE/make-pngs.mjs" "$T/work" 5
 cp "$T/work/img5.png" "$T/work/user.png"   # a "user-attached" image (distinct file name)
@@ -23,11 +23,11 @@ if [ -n "${INSTALL_SRC:-}" ]; then
 else
   EXTARGS=(-ne -e "$HERE/mock-provider.ts" -e "$EXT")
 fi
-env "$@" MOCK_URL=http://127.0.0.1:$PORT/v1 PI_OFFLINE=1 PI_CODING_AGENT_DIR="$T/agent" PI_READ_ONCE_IMAGES_LOG="$T/replaced.log" \
+env "$@" MOCK_URL=http://127.0.0.1:$PORT/v1 PI_OFFLINE=1 PI_CODING_AGENT_DIR="$T/agent" PI_IMAGE_MOLT_LOG="$T/replaced.log" \
   pi "${EXTARGS[@]}" --model mock/mock-vision --session-dir "$T/sessions" --tools read \
   -p ${PI_ARGS:-} "Read img1.png to img5.png with the read tool, one per turn, then say done." < /dev/null > "$T/pi.out" 2>&1
 echo "pi exit=$? out: $(head -c 300 "$T/pi.out")"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 node "$HERE/analyze.mjs" "$T/req" "$T/sessions"
-echo "read-once-images ($T/agent/read-once-images):"; ls -la "$T/agent/read-once-images" 2>/dev/null | sed "s|$T|\$T|" || true
+echo "image-molt ($T/agent/image-molt):"; ls -la "$T/agent/image-molt" 2>/dev/null | sed "s|$T|\$T|" || true
 echo "replaced.log:"; cat "$T/replaced.log" 2>/dev/null || echo "(none)"

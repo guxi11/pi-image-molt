@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { replaceReadImages } from "../src/read-once-images.ts";
+import { replaceReadImages } from "../src/image-molt.ts";
 
 const png = (tag: string) => Buffer.from(`\x89PNG-fake-${tag}-`.repeat(40), "latin1");
 const img = (tag: string) => ({ type: "image", data: png(tag).toString("base64"), mimeType: "image/png" });
@@ -13,7 +13,7 @@ const sha = (tag: string) => createHash("sha256").update(png(tag)).digest("hex")
 const call = (id: string, path: string) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }] });
 const result = (id: string, tag: string) => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: `Read image file ${tag}.png [image/png]` }, img(tag)] });
 const say = (t: string) => ({ role: "assistant", content: [{ type: "text", text: t }] });
-const store = () => join(mkdtempSync(join(tmpdir(), "ip-store-")), "read-once-images");
+const store = () => join(mkdtempSync(join(tmpdir(), "ip-store-")), "image-molt");
 
 /** user, then n x (assistant call, toolResult with image); optionally a final assistant reply */
 function session(n: number, tailReplied = true) {
