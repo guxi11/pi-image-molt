@@ -13,6 +13,9 @@
 		"CHANGELOG.md",
 		"LICENSE"
 	],
+	"bin": {
+		"pi-image-molt-stats": "src/molt-stats.mjs"
+	},
 	"scripts": {
 		"test": "node --test test/unit.test.ts"
 	},

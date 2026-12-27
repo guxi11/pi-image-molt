@@ -35,11 +35,13 @@ Before every LLM call pi fires the `context` hook with a copy of the messages. T
 
 If nothing changes the hook returns `undefined` and the request is sent untouched.
 
-Source of the path in the placeholder:
+Every image gets a path before it is replaced ("first make sure the image has a path, then replace"):
 
-- **`read` tool result** — the `path` argument of the matching `read` tool call. Nothing is written to disk.
-- **`pi @file.png` attachments** — the path from the `<file name="…">` tag pi writes next to the image in the same user message (matched by order, only when the number of image tags equals the number of image blocks; otherwise falls through to the next case). Nothing is written to disk.
-- **Everything else** (SDK/RPC images, other tools such as screenshot MCP servers) — the image bytes are first saved to the store (below) and the placeholder points at that copy.
+- **`read` tool result** — the path is already in the `read` tool call just above the result, so the placeholder does **not** repeat it: it only says the image was seen and omitted, plus size and sha256. Nothing is written to disk.
+- **`pi @file.png` attachments** — the path from the `<file name="…">` tag pi writes next to the image in the same user message (matched by order, only when the number of image tags equals the number of image blocks; otherwise falls through to the next case). The placeholder carries that path. Nothing is written to disk.
+- **Everything else** (pasted data, SDK/RPC images, other tools such as screenshot MCP servers) — the image bytes are first saved to the store (below) and the placeholder carries the store path, because there is no other path anywhere.
+
+No copy is made of images that already have a path, including temporary ones (see "Re-read can fail" in the limitations).
 
 Text next to the image is untouched. In particular the line pi puts into a `read` result (`Read image file x.png [image/png]`) stays, and so does everything the model itself said about the image in its own reply.
 
@@ -47,19 +49,20 @@ If a copy cannot be secured (store not writable, size check fails) the image is 
 
 ## Placeholder format
 
-```
-[image replaced after it was read: sha256:<12 hex>, image/png, 7008 bytes. Source: "img1.png". To see it again: read "img1.png"]
-```
-
-For an image that had no file, a `Stored copy (no original file).` sentence is added after `Source`, and the path is the store file:
+`read` result (path is in the read call above):
 
 ```
-[image replaced after it was read: sha256:95f896a1b868, image/png, 7017 bytes. Source: "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png". Stored copy (no original file). To see it again: read "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png"]
+[image replaced after it was read: sha256:cd5f656544af, image/png, 512x512, 697472 bytes. Already seen; omitted. To see it again, read it again using the path in the read call above.]
+```
+
+`@file` attachment or an image with no path (the path is repeated because it is not anywhere else; `Stored copy (no original file).` appears only for store copies):
+
+```
+[image replaced after it was read: sha256:95f896a1b868, image/png, 512x512, 7017 bytes. Source: "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png". Stored copy (no original file). To see it again: read "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png"]
 ```
 
 - The hash is over the bytes **as sent to the model**. pi may have resized the image first (≤ 2000 px), so it is not necessarily the hash of the file on disk. Use it to recognise "the same image", not to verify a file.
-- Paths are copied verbatim from the `read` call (relative paths stay relative to the working directory at the time).
-- Width/height are not included; media type and byte size are.
+- `WxH` is read from the PNG/JPEG/GIF/WebP header and left out if it cannot be parsed.
 
 ## Environment variables
 
@@ -67,7 +70,37 @@ For an image that had no file, a `Stored copy (no original file).` sentence is a
 |---|---|
 | `PI_IMAGE_MOLT=0` | Disable the extension. |
 | `PI_IMAGE_MOLT_STORE=<dir>` | Store directory for images without a file path. Default: `<agent dir>/image-molt`, where agent dir is `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. |
-| `PI_IMAGE_MOLT_LOG=<file>` | Debug/testing: append one JSON line (`{"replaced": <n messages>}`) per request that was changed. |
+| `PI_IMAGE_MOLT_LOG=<file>` | Where the per-request log goes (see [Is it working?](#is-it-working)). Default `<agent dir>/image-molt.log.jsonl`; `off` disables it. |
+
+## Is it working? Log and numbers you can check
+
+The extension writes **one JSON line per request** (also when nothing was replaced, so "loaded but nothing to do" is distinguishable from "not loaded") to `<agent dir>/image-molt.log.jsonl` (or `PI_IMAGE_MOLT_LOG`; `off` disables). No base64 and no file paths are logged. It grows by a few hundred bytes per request and is never rotated.
+
+| Field | Meaning |
+|---|---|
+| `turn` | assistant messages so far + 1, i.e. this request produces assistant reply number `turn` |
+| `images` | `total` image blocks in the history / `replaced` in this request / `kept` (in flight, or no copy could be made) |
+| `jsonBytes` | JSON size of the message list the hook saw, before → after (**not** the final provider request body) |
+| `items[]` | per replaced image: `src` (`read` / `attached` / `stored`), `sha`, `mime`, `w`, `h`, `bytes`, `b64Chars` removed, `phChars` added, estimated tokens |
+| `est` | **estimates**: image ≈ `w*h/750` tokens, placeholder ≈ `chars/4`, and their difference |
+
+Each request re-replaces every answered image still in the history, so one image shows up in the log once per later request; that is exactly what would otherwise have been re-sent each time.
+
+One-command summary (a table of "before vs after" per request; add `--session` to put the provider's real usage next to it):
+
+```bash
+npx pi-image-molt-stats --session "$(ls -t ~/.pi/agent/sessions/*/*.jsonl | head -1)"
+# or, without installing: node ~/.pi/agent/npm/node_modules/pi-image-molt/src/molt-stats.mjs --session <file>
+```
+
+**How to tell it works**
+1. The log has lines for your session, and `images.replaced` is > 0 from the request after the first image was answered.
+2. The request really got smaller: a `before_provider_request` hook (see pi's `examples/extensions/provider-payload.ts`) or any logging proxy shows `[image replaced after it was read…]` text instead of base64 in the provider body, while the session file still contains the images (molt never edits it).
+3. Real numbers, not estimates: run the same prompt twice, `PI_IMAGE_MOLT=0` and `=1`, and compare the provider's usage in the two session files (`input + cacheRead + cacheWrite` per turn and total cost). With molt on the per-turn curve should be flatter.
+
+**Small images can cost more than they save in tokens.** The `read` placeholder is about 180 characters (≈ 45 tokens); by the estimate above an image below roughly 190×190 px is cheaper than its placeholder. Replacement still removes the base64 from the request (about 1.3 MB less per 1 MB PNG), which matters for request-size limits.
+
+**What the numbers do not prove**: the token columns are estimates (providers count images differently; DeepSeek's rule is not published in a form I could verify), a cached prefix is billed far below normal input tokens so the estimate overstates money saved, and replies vary from run to run, so repeat a comparison before trusting a small difference.
 
 ## Privacy and persistent storage
 
@@ -75,6 +108,7 @@ For an image that had no file, a `Stored copy (no original file).` sentence is a
 - **Pasted screenshots can contain secrets** (tokens, personal data, private chats). Once an image has been replaced, its copy remains in the store indefinitely. There is no garbage collection and no encryption. Delete the directory yourself when you no longer need it, point `PI_IMAGE_MOLT_STORE` at a tmpfs/temporary directory, or disable the extension for sensitive sessions.
 - Images read through `read` are **not** copied; they are only re-readable while the original file is unchanged.
 - The session file written by pi still contains every original image in full (this extension does not touch it), so the store adds a second on-disk copy of user images.
+- The request log (`image-molt.log.jsonl`) holds hashes, sizes and counts but no base64 and no paths; it is never cleaned up. Set `PI_IMAGE_MOLT_LOG=off` to not write it.
 - Nothing is sent anywhere by this extension; it makes no network calls.
 
 ## Prompt cache
@@ -117,7 +151,7 @@ Closest in spirit: [`LiHtCocoa/pi-image-context`](https://github.com/LiHtCocoa/p
 ## Development
 
 ```bash
-npm test                      # 11 unit tests, node --test (Node >= 22.19 runs .ts natively)
+npm test                      # unit tests, node --test (Node >= 22.19 runs .ts natively)
 bash test/e2e/run.sh basic    # needs `pi` on PATH; mock provider, no real API calls
 ```
 

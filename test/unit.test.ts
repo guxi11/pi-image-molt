@@ -1,11 +1,12 @@
 // Run: node --test test/unit.test.ts   (node >= 22.18, strips types natively)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { replaceReadImages } from "../src/image-molt.ts";
+import { spawnSync } from "node:child_process";
+import imageMolt, { estImageTokens, imageSize, replaceReadImages } from "../src/image-molt.ts";
 
 const png = (tag: string) => Buffer.from(`\x89PNG-fake-${tag}-`.repeat(40), "latin1");
 const img = (tag: string) => ({ type: "image", data: png(tag).toString("base64"), mimeType: "image/png" });
@@ -49,7 +50,8 @@ test("every answered image is replaced at once (no count/batch): path, hash, typ
 		assert.ok(t.includes(`Read image file img${i}.png [image/png]`), "read result text kept verbatim");
 		const ph = t.find((x) => x.includes(`sha256:${sha(`img${i}`).slice(0, 12)}`))!;
 		assert.ok(ph, `placeholder for img${i} carries the hash`);
-		assert.ok(ph.includes('Source: "img' + i + '.png"') && ph.includes(`To see it again: read "img${i}.png"`) && ph.includes("image/png") && ph.includes(`${png(`img${i}`).length} bytes`));
+		assert.ok(ph.includes("image/png") && ph.includes(`${png(`img${i}`).length} bytes`) && ph.includes("Already seen; omitted") && ph.includes("path in the read call above"));
+		assert.ok(!ph.includes("Source:") && !ph.includes(`img${i}.png`), "read placeholder does not repeat the path (it is in the toolCall above)");
 	}
 	assert.ok(!JSON.stringify(out).includes(png("img1").toString("base64")), "old base64 gone from the copy");
 });
@@ -115,7 +117,7 @@ test("persist failure keeps the image (never replaced without a secured copy)", 
 	const mixed: any[] = [{ role: "user", content: [img("u")], timestamp: 1 }, call("c1", "a.png"), result("c1", "a"), say("ok")];
 	const out = replaceReadImages(mixed, blocker)!;
 	assert.equal(imageCount(out), 1, "user image kept");
-	assert.ok(texts(out).some((t) => t.includes('read "a.png"')), "read image replaced");
+	assert.ok(texts(out).some((t) => t.includes("Already seen; omitted")), "read image replaced");
 });
 
 test("image from a tool other than read, with no path, is also stored", () => {
@@ -163,4 +165,106 @@ test("@file attachment with an ambiguous mapping falls back to the store (never 
 	const ph = texts(out).find((x) => x.includes("sha256:"))!;
 	assert.ok(ph.includes("Stored copy") && !ph.includes("/d/x.png\"."));
 	assert.ok(readFileSync(join(s, `${sha("x").slice(0, 32)}.png`)).equals(png("x")));
+});
+
+// --- dimensions, records, log, stats ---
+const realPng = (w: number, h: number) => {
+	const b = Buffer.alloc(40, 0);
+	Buffer.from("\x89PNG\r\n\x1a\n", "latin1").copy(b, 0);
+	b.writeUInt32BE(13, 8); b.write("IHDR", 12, "latin1"); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20);
+	return b;
+};
+const imgOf = (b: Buffer, mimeType = "image/png") => ({ type: "image", data: b.toString("base64"), mimeType });
+
+test("imageSize: PNG / GIF / JPEG / WebP headers; garbage -> undefined", () => {
+	assert.deepEqual(imageSize(realPng(640, 480)), { w: 640, h: 480 });
+	const gif = Buffer.concat([Buffer.from("GIF89a", "latin1"), Buffer.from([0x20, 0x01, 0x10, 0x00]), Buffer.alloc(8)]);
+	assert.deepEqual(imageSize(gif), { w: 288, h: 16 });
+	const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00]), Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x00, 0x02, 0x00]), Buffer.alloc(16)]);
+	assert.deepEqual(imageSize(jpg), { w: 512, h: 256 });
+	const vp8x = Buffer.alloc(40, 0);
+	vp8x.write("RIFF", 0, "latin1"); vp8x.write("WEBP", 8, "latin1"); vp8x.write("VP8X", 12, "latin1"); vp8x.writeUIntLE(799, 24, 3); vp8x.writeUIntLE(599, 27, 3);
+	assert.deepEqual(imageSize(vp8x), { w: 800, h: 600 });
+	assert.equal(imageSize(Buffer.from("not an image at all, just text")), undefined);
+	assert.equal(imageSize(Buffer.alloc(3)), undefined);
+	assert.equal(estImageTokens({ w: 750, h: 100 }), 100);
+	assert.equal(estImageTokens(undefined), undefined);
+});
+
+test("placeholder carries WxH when the header is valid; records describe each replaced image; output is the same with or without records", () => {
+	const b = realPng(512, 512);
+	const m: any[] = [{ role: "user", content: [{ type: "text", text: "x" }], timestamp: 1 }, call("c1", "p.png"), { role: "toolResult", toolCallId: "c1", toolName: "read", content: [imgOf(b)] }, say("ok")];
+	const rec: any[] = [];
+	const out = replaceReadImages(m, store(), rec)!;
+	assert.equal(JSON.stringify(out), JSON.stringify(replaceReadImages(m, store())), "records do not change the output");
+	const ph = texts(out).find((t) => t.includes("sha256:"))!;
+	assert.ok(ph.includes("image/png, 512x512, 40 bytes."));
+	assert.equal(rec.length, 1);
+	assert.deepEqual({ src: rec[0].src, w: rec[0].w, h: rec[0].h, bytes: rec[0].bytes, b64Chars: rec[0].b64Chars, phChars: rec[0].phChars, imgTokEst: rec[0].imgTokEst }, { src: "read", w: 512, h: 512, bytes: 40, b64Chars: b.toString("base64").length, phChars: ph.length, imgTokEst: Math.ceil((512 * 512) / 750) });
+});
+
+function runExtension(env: Record<string, string | undefined>, messages: any[]) {
+	const old: Record<string, string | undefined> = {};
+	for (const k of Object.keys(env)) { old[k] = process.env[k]; if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+	try {
+		let handler: any;
+		imageMolt({ on: (_e: string, f: any) => (handler = f) } as any);
+		return handler?.({ messages }, { sessionManager: { getSessionId: () => "sess-1" } });
+	} finally {
+		for (const k of Object.keys(old)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; }
+	}
+}
+
+test("log: one JSON line per request, also when nothing is replaced; no base64, no paths; off switch; unwritable log never breaks the request", () => {
+	const dir = mkdtempSync(join(tmpdir(), "ip-log-"));
+	const logFile = join(dir, "molt.jsonl"), st = join(dir, "store");
+	const b = realPng(100, 75);
+	const m1: any[] = [{ role: "user", content: [{ type: "text", text: "x" }], timestamp: 1 }, call("c1", "secret-dir/p.png"), { role: "toolResult", toolCallId: "c1", toolName: "read", content: [imgOf(b)] }];
+	assert.equal(runExtension({ PI_IMAGE_MOLT_LOG: logFile, PI_IMAGE_MOLT_STORE: st }, m1), undefined, "in flight: request untouched");
+	const r2 = runExtension({ PI_IMAGE_MOLT_LOG: logFile, PI_IMAGE_MOLT_STORE: st }, [...m1, say("ok")]);
+	assert.equal(imageCount(r2.messages), 0);
+	const lines = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.equal(lines.length, 2);
+	assert.deepEqual([lines[0].turn, lines[0].images], [2, { total: 1, replaced: 0, kept: 1 }], "turn = assistant messages so far + 1 (the request that produces reply #turn)");
+	assert.deepEqual([lines[1].turn, lines[1].images, lines[1].session, lines[1].v], [3, { total: 1, replaced: 1, kept: 0 }, "sess-1", 1]);
+	assert.equal(lines[1].items[0].src, "read");
+	assert.equal(lines[0].jsonBytes.after, lines[0].jsonBytes.before, "nothing replaced: same size");
+	assert.equal(lines[1].est.imgTokens, Math.ceil((100 * 75) / 750));
+	assert.equal(lines[1].est.savedTokens, lines[1].est.imgTokens - lines[1].est.phTokens);
+	const raw = readFileSync(logFile, "utf8");
+	assert.ok(!raw.includes(b.toString("base64")) && !raw.includes("secret-dir"), "no base64 and no paths in the log");
+	assert.equal(existsSync(st), false, "read image: nothing stored");
+	// off switch
+	const off = join(dir, "off.jsonl");
+	runExtension({ PI_IMAGE_MOLT_LOG: "off", PI_CODING_AGENT_DIR: dir, PI_IMAGE_MOLT_STORE: st }, [...m1, say("ok")]);
+	assert.equal(existsSync(off) || existsSync(join(dir, "image-molt.log.jsonl")), false);
+	// unwritable log: path under a regular file
+	const blocker = join(dir, "blocker"); writeFileSync(blocker, "x");
+	const r3 = runExtension({ PI_IMAGE_MOLT_LOG: join(blocker, "x.jsonl"), PI_IMAGE_MOLT_STORE: st }, [...m1, say("ok")]);
+	assert.equal(imageCount(r3.messages), 0, "request still processed");
+	// disabled entirely
+	assert.equal(runExtension({ PI_IMAGE_MOLT: "0", PI_IMAGE_MOLT_LOG: logFile }, [...m1, say("ok")]), undefined);
+	assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 2, "PI_IMAGE_MOLT=0 logs nothing");
+});
+
+test("molt-stats: table + totals from a log, and real usage joined from a session file", () => {
+	const dir = mkdtempSync(join(tmpdir(), "ip-stats-"));
+	const mk = (turn: number, replaced: number) => ({ v: 1, ts: "t", session: "S", turn, messages: 3, images: { total: replaced + 1, replaced, kept: 1 }, jsonBytes: { before: 3000 * turn, after: 1000 * turn }, est: { imgTokens: 100 * replaced, phTokens: 30 * replaced, savedTokens: 70 * replaced, unknownDims: 0 }, items: Array.from({ length: replaced }, (_, i) => ({ src: "read", sha: `h${i}`, mime: "image/png", bytes: 10, b64Chars: 1000, phChars: 120, imgTokEst: 100, phTokEst: 30 })) });
+	const logFile = join(dir, "l.jsonl");
+	writeFileSync(logFile, [mk(1, 0), mk(2, 1), mk(3, 2)].map((l) => JSON.stringify(l)).join("\n") + "\n");
+	const sess = join(dir, "s.jsonl");
+	const asst = (i: number) => ({ type: "message", id: `a${i}`, message: { role: "assistant", content: [], usage: { input: 100 * i, output: 5, cacheRead: 1000 * i, cacheWrite: 0, cost: { total: 0.001 * i } } } });
+	writeFileSync(sess, [{ type: "session", id: "S" }, asst(1), asst(2), asst(3)].map((l) => JSON.stringify(l)).join("\n") + "\n");
+	const run = (...a: string[]) => spawnSync(process.execPath, [new URL("../src/molt-stats.mjs", import.meta.url).pathname, ...a], { encoding: "utf8" });
+	const j = JSON.parse(run("--log", logFile, "--json").stdout);
+	assert.equal(j.rows.length, 3);
+	assert.equal(j.totals.estSavedTokens, 70 * 3);
+	assert.equal(j.totals.replacedImageSlots, 3);
+	assert.equal(j.totals.distinctImages, 2);
+	const t = run("--log", logFile, "--session", sess);
+	assert.equal(t.status, 0, t.stderr);
+	assert.match(t.stdout, /ESTIMATED image tokens not sent 300 - placeholder tokens 90 = 210/);
+	assert.match(t.stdout, /real usage over the session: in=600 cacheRead=6000/);
+	assert.equal(run("--log", join(dir, "missing.jsonl")).status, 1);
+	assert.equal(run("--help").status, 0);
 });

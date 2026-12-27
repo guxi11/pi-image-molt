@@ -30,4 +30,4 @@ echo "pi exit=$? out: $(head -c 300 "$T/pi.out")"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 node "$HERE/analyze.mjs" "$T/req" "$T/sessions"
 echo "image-molt ($T/agent/image-molt):"; ls -la "$T/agent/image-molt" 2>/dev/null | sed "s|$T|\$T|" || true
-echo "replaced.log:"; cat "$T/replaced.log" 2>/dev/null || echo "(none)"
+echo "molt-stats:"; node "$HERE/../../src/molt-stats.mjs" --log "$T/replaced.log" --session "$(find "$T/sessions" -name "*.jsonl" | head -1)" 2>&1 | head -${STATS_LINES:-14} || echo "(none)"
