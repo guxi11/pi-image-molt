@@ -48,10 +48,11 @@ test("every answered image is replaced at once (no count/batch): path, hash, typ
 	const t = texts(out);
 	for (let i = 1; i <= 5; i++) {
 		assert.ok(t.includes(`Read image file img${i}.png [image/png]`), "read result text kept verbatim");
-		const ph = t.find((x) => x.includes(`sha256:${sha(`img${i}`).slice(0, 12)}`))!;
+		const ph = t.find((x) => x.includes(`sha256:${sha(`img${i}`).slice(0, 8)}`))!;
 		assert.ok(ph, `placeholder for img${i} carries the hash`);
-		assert.ok(ph.includes("image/png") && ph.includes(`${png(`img${i}`).length} bytes`) && ph.includes("Already seen; omitted") && ph.includes("path in the read call above"));
-		assert.ok(!ph.includes("Source:") && !ph.includes(`img${i}.png`), "read placeholder does not repeat the path (it is in the toolCall above)");
+		assert.equal(ph, `[image omitted: already viewed (sha256:${sha(`img${i}`).slice(0, 8)})]`, "one short line: hash only (fake bytes have no parsable size)");
+		assert.ok(ph.length <= 60, `read placeholder is short (${ph.length} chars)`);
+		assert.ok(!ph.includes(`img${i}.png`) && !ph.includes("re-read"), "read placeholder does not repeat the path (it is in the toolCall above)");
 	}
 	assert.ok(!JSON.stringify(out).includes(png("img1").toString("base64")), "old base64 gone from the copy");
 });
@@ -99,7 +100,7 @@ test("user image without a path is persisted first (content-addressed, 0700/0600
 	assert.equal(statSync(s).mode & 0o777, 0o700);
 	assert.equal(statSync(file).mode & 0o777, 0o600);
 	const ph = texts(out).find((t) => t.includes("sha256:"))!;
-	assert.ok(ph.includes(JSON.stringify(file)) && ph.includes(`To see it again: read ${JSON.stringify(file)}`) && ph.includes("Stored copy"));
+	assert.equal(ph, `[image omitted: already viewed (sha256:${sha("u").slice(0, 8)}). re-read: ${JSON.stringify(file)}]`);
 	// dedup: same bytes again -> same file, file not rewritten
 	const mtime = statSync(file).mtimeMs;
 	const again = replaceReadImages([{ role: "user", content: [img("u")], timestamp: 99 }, say("x"), { role: "user", content: [], timestamp: 100 }], s)!;
@@ -117,7 +118,7 @@ test("persist failure keeps the image (never replaced without a secured copy)", 
 	const mixed: any[] = [{ role: "user", content: [img("u")], timestamp: 1 }, call("c1", "a.png"), result("c1", "a"), say("ok")];
 	const out = replaceReadImages(mixed, blocker)!;
 	assert.equal(imageCount(out), 1, "user image kept");
-	assert.ok(texts(out).some((t) => t.includes("Already seen; omitted")), "read image replaced");
+	assert.ok(texts(out).some((t) => t.includes("already viewed") && !t.includes("re-read")), "read image replaced");
 });
 
 test("image from a tool other than read, with no path, is also stored", () => {
@@ -141,8 +142,7 @@ test("@file attachment: placeholder points at the original path, nothing is stor
 	const out = pruneOf(m, s);
 	assert.equal(imageCount(out), 0);
 	const ph = texts(out).find((t) => t.includes("sha256:"))!;
-	assert.ok(ph.includes('Source: "/data/a.png".') && ph.includes('To see it again: read "/data/a.png"'));
-	assert.ok(!ph.includes("Stored copy"));
+	assert.equal(ph, `[image omitted: already viewed (sha256:${sha("a").slice(0, 8)}). re-read: "/data/a.png"]`);
 	assert.throws(() => statSync(s), "store directory is not even created");
 	assert.deepEqual(JSON.stringify(out), JSON.stringify(pruneOf(m, store())), "deterministic");
 });
@@ -152,8 +152,8 @@ test("@file attachments: several images map in order and skip text-file tags", (
 	const user = { role: "user", content: [{ type: "text", text: '<file name="/d/one.png"></file>\n<file name="/d/notes.txt">\nhello\n</file>\n<file name="/d/two.png">resized</file>\ngo' }, img("one"), img("two")], timestamp: 5 };
 	const out = pruneOf([user, say("ok"), { role: "user", content: [], timestamp: 6 }], s);
 	const t = texts(out);
-	assert.ok(t.find((x) => x.includes(`sha256:${sha("one").slice(0, 12)}`))!.includes('Source: "/d/one.png"'));
-	assert.ok(t.find((x) => x.includes(`sha256:${sha("two").slice(0, 12)}`))!.includes('Source: "/d/two.png"'));
+	assert.ok(t.find((x) => x.includes(`sha256:${sha("one").slice(0, 8)}`))!.includes('re-read: "/d/one.png"'));
+	assert.ok(t.find((x) => x.includes(`sha256:${sha("two").slice(0, 8)}`))!.includes('re-read: "/d/two.png"'));
 	assert.ok(t.some((x) => x.includes("hello")), "text file content untouched");
 });
 
@@ -163,7 +163,7 @@ test("@file attachment with an ambiguous mapping falls back to the store (never 
 	const m: any[] = [attach(["/d/x.png", "/d/y.png"], [img("x")]), say("ok"), { role: "user", content: [], timestamp: 6 }];
 	const out = pruneOf(m, s);
 	const ph = texts(out).find((x) => x.includes("sha256:"))!;
-	assert.ok(ph.includes("Stored copy") && !ph.includes("/d/x.png\"."));
+	assert.ok(ph.includes(join(s, sha("x").slice(0, 32))) && !ph.includes("/d/x.png"), "ambiguous: store path, never a guessed one");
 	assert.ok(readFileSync(join(s, `${sha("x").slice(0, 32)}.png`)).equals(png("x")));
 });
 
@@ -187,6 +187,8 @@ test("imageSize: PNG / GIF / JPEG / WebP headers; garbage -> undefined", () => {
 	assert.deepEqual(imageSize(vp8x), { w: 800, h: 600 });
 	assert.equal(imageSize(Buffer.from("not an image at all, just text")), undefined);
 	assert.equal(imageSize(Buffer.alloc(3)), undefined);
+	assert.equal(imageSize(Buffer.from("\x89PNG-fake-".repeat(40), "latin1")), undefined, "PNG-looking junk without a real header is not parsed");
+	assert.equal(imageSize(realPng(0, 5)), undefined, "implausible sizes are dropped");
 	assert.equal(estImageTokens({ w: 750, h: 100 }), 100);
 	assert.equal(estImageTokens(undefined), undefined);
 });
@@ -198,7 +200,7 @@ test("placeholder carries WxH when the header is valid; records describe each re
 	const out = replaceReadImages(m, store(), rec)!;
 	assert.equal(JSON.stringify(out), JSON.stringify(replaceReadImages(m, store())), "records do not change the output");
 	const ph = texts(out).find((t) => t.includes("sha256:"))!;
-	assert.ok(ph.includes("image/png, 512x512, 40 bytes."));
+	assert.equal(ph, `[image omitted: already viewed (sha256:${createHash("sha256").update(b).digest("hex").slice(0, 8)}, 512x512)]`);
 	assert.equal(rec.length, 1);
 	assert.deepEqual({ src: rec[0].src, w: rec[0].w, h: rec[0].h, bytes: rec[0].bytes, b64Chars: rec[0].b64Chars, phChars: rec[0].phChars, imgTokEst: rec[0].imgTokEst }, { src: "read", w: 512, h: 512, bytes: 40, b64Chars: b.toString("base64").length, phChars: ph.length, imgTokEst: Math.ceil((512 * 512) / 750) });
 });

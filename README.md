@@ -49,20 +49,20 @@ If a copy cannot be secured (store not writable, size check fails) the image is 
 
 ## Placeholder format
 
-`read` result (path is in the read call above):
+Deliberately tiny, English, one line. `read` result (the path is in the read call above, so it is not repeated; about 58 characters):
 
 ```
-[image replaced after it was read: sha256:cd5f656544af, image/png, 512x512, 697472 bytes. Already seen; omitted. To see it again, read it again using the path in the read call above.]
+[image omitted: already viewed (sha256:263acc0d, 512x512)]
 ```
 
-`@file` attachment or an image with no path (the path is repeated because it is not anywhere else; `Stored copy (no original file).` appears only for store copies):
+`@file` attachment or an image with no path (the path is repeated because it is not anywhere else; for images without a file it is the store copy):
 
 ```
-[image replaced after it was read: sha256:95f896a1b868, image/png, 512x512, 7017 bytes. Source: "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png". Stored copy (no original file). To see it again: read "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png"]
+[image omitted: already viewed (sha256:95f896a1, 512x512). re-read: "/…/image-molt/95f896a1b868cbe0b0a1d91600b0058a.png"]
 ```
 
-- The hash is over the bytes **as sent to the model**. pi may have resized the image first (≤ 2000 px), so it is not necessarily the hash of the file on disk. Use it to recognise "the same image", not to verify a file.
-- `WxH` is read from the PNG/JPEG/GIF/WebP header and left out if it cannot be parsed.
+- The hash (first 8 hex of sha256) is over the bytes **as sent to the model**. pi may have resized the image first (≤ 2000 px), so it is not necessarily the hash of the file on disk. Use it to recognise "the same image", not to verify a file.
+- `WxH` is read from the PNG/JPEG/GIF/WebP header and left out if it cannot be parsed. Media type and byte size are not in the placeholder; they are in the log.
 
 ## Environment variables
 
@@ -95,10 +95,10 @@ npx pi-image-molt-stats --session "$(ls -t ~/.pi/agent/sessions/*/*.jsonl | head
 
 **How to tell it works**
 1. The log has lines for your session, and `images.replaced` is > 0 from the request after the first image was answered.
-2. The request really got smaller: a `before_provider_request` hook (see pi's `examples/extensions/provider-payload.ts`) or any logging proxy shows `[image replaced after it was read…]` text instead of base64 in the provider body, while the session file still contains the images (molt never edits it).
+2. The request really got smaller: a `before_provider_request` hook (see pi's `examples/extensions/provider-payload.ts`) or any logging proxy shows `[image omitted: already viewed (…)]` text instead of base64 in the provider body, while the session file still contains the images (molt never edits it).
 3. Real numbers, not estimates: run the same prompt twice, `PI_IMAGE_MOLT=0` and `=1`, and compare the provider's usage in the two session files (`input + cacheRead + cacheWrite` per turn and total cost). With molt on the per-turn curve should be flatter.
 
-**Small images can cost more than they save in tokens.** The `read` placeholder is about 180 characters (≈ 45 tokens); by the estimate above an image below roughly 190×190 px is cheaper than its placeholder. Replacement still removes the base64 from the request (about 1.3 MB less per 1 MB PNG), which matters for request-size limits.
+**Small images can cost more than they save in tokens.** The `read` placeholder is about 58 characters (≈ 15 tokens); by the estimate above an image below roughly 105×105 px is cheaper than its placeholder (with DeepSeek's measured cost of ≈ 180 tokens for 512×512, the break-even is similar or lower). Replacement still removes the base64 from the request (about 1.3 MB less per 1 MB PNG), which matters for request-size limits.
 
 **What the numbers do not prove**: the token columns are estimates (providers count images differently; DeepSeek's rule is not published in a form I could verify), a cached prefix is billed far below normal input tokens so the estimate overstates money saved, and replies vary from run to run, so repeat a comparison before trusting a small difference.
 

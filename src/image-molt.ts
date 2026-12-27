@@ -10,14 +10,13 @@
  *   `pi @file.png` (user message)            `<file name="..">` tag pi writes     carries that path
  *   pasted / SDK / other tools (no path)     content-addressed store copy         carries the store path
  *
- *   read:   [image replaced after it was read: sha256:<12 hex>, image/png, 512x512, 7168 bytes. Already seen;
- *            omitted. To see it again, read it again using the path in the read call above.]
- *   other:  [image replaced after it was read: sha256:<12 hex>, image/png, 512x512, 7168 bytes. Source: "<path>".
- *            To see it again: read "<path>"]  (+ ` Stored copy (no original file).` when the path is a store copy)
+ *   read:   [image omitted: already viewed (sha256:<8 hex>, 512x512)]
+ *   other:  [image omitted: already viewed (sha256:<8 hex>, 512x512). re-read: "<path>"]
  *
  *   - sha256 is over the decoded bytes AS SENT TO THE MODEL (pi may have resized the image), so it is not
  *     necessarily the hash of the file on disk. Use it to recognise "same image", not to verify a file.
- *   - Width x height are parsed from the PNG / JPEG / GIF / WebP header; omitted when unknown.
+ *   - Width x height are parsed from the PNG / JPEG / GIF / WebP header; omitted when unknown. Media type and byte
+ *     size are not in the placeholder (they are in the log).
  *   - Sibling text blocks (e.g. pi's "Read image file x.png [image/png]") are untouched.
  *   - Only `read` calls are mapped to a path from the toolCall (arguments.path / file_path).
  *
@@ -98,8 +97,12 @@ function readPaths(messages: Msg[]): Map<string, string> {
 
 /** Width x height from the file header of PNG / GIF / JPEG / WebP; undefined when unknown or malformed. */
 export function imageSize(b: Buffer): { w: number; h: number } | undefined {
+	const r = rawImageSize(b);
+	return r && r.w > 0 && r.h > 0 && r.w <= 100000 && r.h <= 100000 ? r : undefined; // garbage in the size fields -> unknown
+}
+function rawImageSize(b: Buffer): { w: number; h: number } | undefined {
 	try {
-		if (b.length >= 24 && b.toString("latin1", 1, 4) === "PNG") return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+		if (b.length >= 24 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && b.toString("latin1", 12, 16) === "IHDR") return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
 		if (b.length >= 10 && b.toString("latin1", 0, 4) === "GIF8") return { w: b.readUInt16LE(6), h: b.readUInt16LE(8) };
 		if (b.length >= 30 && b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") {
 			const kind = b.toString("latin1", 12, 16);
@@ -182,24 +185,22 @@ export function replaceReadImages(messages: Msg[], store: string, records?: Imag
 			const hash = createHash("sha256").update(bytes).digest("hex");
 			const size = imageSize(bytes);
 			const mime = b.mimeType ?? "image";
-			const head = `[image replaced after it was read: sha256:${hash.slice(0, 12)}, ${mime}, ${size ? `${size.w}x${size.h}, ` : ""}${bytes.length} bytes.`;
+			const id = `sha256:${hash.slice(0, 8)}${size ? `, ${size.w}x${size.h}` : ""}`;
 			const readPath = m.role === "toolResult" && m.toolCallId ? paths.get(m.toolCallId) : undefined;
 			let text: string;
 			let src: ImageRecord["src"];
 			if (readPath) {
 				src = "read"; // the path is in the read toolCall right above: do not repeat it
-				text = `${head} Already seen; omitted. To see it again, read it again using the path in the read call above.]`;
+				text = `[image omitted: already viewed (${id})]`;
 			} else {
 				let source = attached?.[imageNo];
-				let note = "";
 				src = "attached";
 				if (!source) {
 					source = persist(store, hash, b.mimeType, bytes);
 					if (!source) return; // could not secure a copy: keep the image
-					note = " Stored copy (no original file).";
 					src = "stored";
 				}
-				text = `${head} Source: ${JSON.stringify(source)}.${note} To see it again: read ${JSON.stringify(source)}]`;
+				text = `[image omitted: already viewed (${id}). re-read: ${JSON.stringify(source)}]`;
 			}
 			records?.push({ src, sha: hash.slice(0, 12), mime, ...(size ?? {}), bytes: bytes.length, b64Chars: b.data.length, phChars: text.length, imgTokEst: estImageTokens(size), phTokEst: estTextTokens(text.length) });
 			content ??= [...blocks];

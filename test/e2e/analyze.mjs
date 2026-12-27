@@ -9,7 +9,7 @@ files.forEach((f) => {
 	const raw = readFileSync(`${reqDir}/${f}`, "utf8");
 	const j = JSON.parse(raw);
 	const imgs = count(j, (o) => o.type === "image_url");
-	const ph = (JSON.stringify(j).match(/\[image replaced after it was read/g) ?? []).length;
+	const ph = (JSON.stringify(j).match(/\[image (?:replaced after it was read|omitted: already viewed)/g) ?? []).length;
 	// longest common prefix (in messages) with the previous request = how much a prompt cache could reuse
 	let lcp = 0; if (prev) while (lcp < prev.length && lcp < j.messages.length && JSON.stringify(prev[lcp]) === JSON.stringify(j.messages[lcp])) lcp++;
 	const reuse = prev ? ` prefix_reused=${lcp}/${prev.length}` : "";
@@ -19,7 +19,7 @@ files.forEach((f) => {
 	console.log(`${f}: messages=${j.messages.length} roles=${roles} images=${imgs} placeholders=${ph} tool_calls_msgs=${tc} tool_msgs=${tr}${reuse}`);
 });
 const flat = (m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content));
-const sampleMsg = last.messages.map(flat).find((t) => t.includes("[image replaced after it was read"));
+const sampleMsg = last.messages.map(flat).find((t) => /\[image (?:replaced after it was read|omitted: already viewed)/.test(t));
 const sample = sampleMsg && [sampleMsg.replace(/\\"/g, '"')];
 console.log(`sample placeholder in last request: ${sample ? sample[0] : "(none)"}`);
 if (sessDir) {
@@ -27,7 +27,7 @@ if (sessDir) {
 	for (const s of sess) {
 		const txt = readFileSync(`${sessDir}/${s}`, "utf8");
 		const n = (txt.match(/"type":"image"/g) ?? []).length;
-		const ph = (txt.match(/image replaced after it was read/g) ?? []).length;
+		const ph = (txt.match(/image (?:replaced after it was read|omitted: already viewed)/g) ?? []).length;
 		console.log(`session ${s}: image blocks=${n} placeholder strings=${ph}`);
 	}
 }
