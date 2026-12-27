@@ -1,5 +1,5 @@
 {
-	"name": "pi-image-prune",
+	"name": "pi-read-once-images",
 	"version": "0.1.0",
 	"description": "Pi extension: once the model has answered, swap each image in the request for a text placeholder (hash, source path, re-read hint). Session file is never modified.",
 	"license": "MIT",
@@ -26,7 +26,7 @@
 	],
 	"pi": {
 		"extensions": [
-			"./src/image-prune.ts"
+			"./src/read-once-images.ts"
 		]
 	},
 	"peerDependencies": {

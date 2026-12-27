@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pruneImages } from "../src/image-prune.ts";
+import { replaceReadImages } from "../src/read-once-images.ts";
 
 const png = (tag: string) => Buffer.from(`\x89PNG-fake-${tag}-`.repeat(40), "latin1");
 const img = (tag: string) => ({ type: "image", data: png(tag).toString("base64"), mimeType: "image/png" });
@@ -13,7 +13,7 @@ const sha = (tag: string) => createHash("sha256").update(png(tag)).digest("hex")
 const call = (id: string, path: string) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }] });
 const result = (id: string, tag: string) => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: `Read image file ${tag}.png [image/png]` }, img(tag)] });
 const say = (t: string) => ({ role: "assistant", content: [{ type: "text", text: t }] });
-const store = () => join(mkdtempSync(join(tmpdir(), "ip-store-")), "image-store");
+const store = () => join(mkdtempSync(join(tmpdir(), "ip-store-")), "read-once-images");
 
 /** user, then n x (assistant call, toolResult with image); optionally a final assistant reply */
 function session(n: number, tailReplied = true) {
@@ -27,17 +27,17 @@ const imageCount = (ms: any[]) => blocks(ms).filter((b: any) => b.type === "imag
 const texts = (ms: any[]) => blocks(ms).filter((b: any) => b.type === "text").map((b: any) => b.text);
 
 test("in-flight image (no assistant after it) is untouched; earlier ones are replaced", () => {
-	const out = pruneImages(session(5, false), store())!;
+	const out = replaceReadImages(session(5, false), store())!;
 	assert.equal(imageCount(out), 1, "only the last, unanswered image stays");
 	assert.ok(JSON.stringify(out[10]).includes("base64") === false && imageCount([out[10]]) === 1);
-	assert.equal(pruneImages(session(1, false), store()), undefined, "nothing to do -> undefined (request untouched)");
-	assert.equal(pruneImages([{ role: "user", content: [img("u")], timestamp: 1 }], store()), undefined);
+	assert.equal(replaceReadImages(session(1, false), store()), undefined, "nothing to do -> undefined (request untouched)");
+	assert.equal(replaceReadImages([{ role: "user", content: [img("u")], timestamp: 1 }], store()), undefined);
 });
 
 test("every answered image is replaced at once (no count/batch): path, hash, type, bytes, re-read hint; siblings kept", () => {
 	const m = session(5);
 	const snapshot = structuredClone(m);
-	const out = pruneImages(m, store())!;
+	const out = replaceReadImages(m, store())!;
 	assert.deepEqual(m, snapshot, "input not mutated");
 	assert.equal(imageCount(out), 0);
 	assert.equal(out.length, m.length);
@@ -55,9 +55,9 @@ test("every answered image is replaced at once (no count/batch): path, hash, typ
 
 test("determinism: same history -> byte-identical output, with no state carried between calls", () => {
 	const s = store();
-	const a = JSON.stringify(pruneImages(session(4), s));
-	const b = JSON.stringify(pruneImages(session(4), s));
-	const c = JSON.stringify(pruneImages(session(4), store())); // different (empty) store, as after a restart
+	const a = JSON.stringify(replaceReadImages(session(4), s));
+	const b = JSON.stringify(replaceReadImages(session(4), s));
+	const c = JSON.stringify(replaceReadImages(session(4), store())); // different (empty) store, as after a restart
 	assert.equal(a, b);
 	assert.equal(a, c);
 });
@@ -67,7 +67,7 @@ test("prefix stability: over a growing session, the already-replaced part is byt
 	let prev: string[] | undefined;
 	for (let n = 1; n <= 8; n++) {
 		const full = session(n, false); // request n = history so far, ending with the in-flight toolResult
-		const out = (pruneImages(full, s) ?? full).map((m) => JSON.stringify(m));
+		const out = (replaceReadImages(full, s) ?? full).map((m) => JSON.stringify(m));
 		if (prev) {
 			// every message that existed in the previous request must be unchanged, EXCEPT the one image that
 			// became answered in between (the last toolResult of the previous request), which is allowed to change once.
@@ -80,8 +80,8 @@ test("prefix stability: over a growing session, the already-replaced part is byt
 
 test("each image is replaced exactly once: the only change between consecutive requests is the newly answered image", () => {
 	const s = store();
-	const r1 = pruneImages(session(3, false), s)!; // img3 in flight
-	const r2 = pruneImages(session(3, true), s)!; // img3 now answered
+	const r1 = replaceReadImages(session(3, false), s)!; // img3 in flight
+	const r2 = replaceReadImages(session(3, true), s)!; // img3 now answered
 	const diff = r1.map((m, i) => (JSON.stringify(m) === JSON.stringify(r2[i]) ? -1 : i)).filter((i) => i >= 0);
 	assert.deepEqual(diff, [6], "only the img3 toolResult changes");
 });
@@ -89,7 +89,7 @@ test("each image is replaced exactly once: the only change between consecutive r
 test("user image without a path is persisted first (content-addressed, 0700/0600) and referenced", () => {
 	const s = store();
 	const m: any[] = [{ role: "user", content: [{ type: "text", text: "see" }, img("u")], timestamp: 42 }, say("ok"), { role: "user", content: [{ type: "text", text: "next" }], timestamp: 43 }];
-	const out = pruneImages(m, s)!;
+	const out = replaceReadImages(m, s)!;
 	assert.equal(imageCount(out), 0);
 	const file = join(s, `${sha("u").slice(0, 32)}.png`);
 	assert.ok(readFileSync(file).equals(png("u")), "stored bytes == image bytes");
@@ -99,7 +99,7 @@ test("user image without a path is persisted first (content-addressed, 0700/0600
 	assert.ok(ph.includes(JSON.stringify(file)) && ph.includes(`To see it again: read ${JSON.stringify(file)}`) && ph.includes("Stored copy"));
 	// dedup: same bytes again -> same file, file not rewritten
 	const mtime = statSync(file).mtimeMs;
-	const again = pruneImages([{ role: "user", content: [img("u")], timestamp: 99 }, say("x"), { role: "user", content: [], timestamp: 100 }], s)!;
+	const again = replaceReadImages([{ role: "user", content: [img("u")], timestamp: 99 }, say("x"), { role: "user", content: [], timestamp: 100 }], s)!;
 	assert.equal(statSync(file).mtimeMs, mtime);
 	assert.ok(texts(again).join("").includes(file));
 });
@@ -109,10 +109,10 @@ test("persist failure keeps the image (never replaced without a secured copy)", 
 	const blocker = join(dir, "not-a-dir");
 	writeFileSync(blocker, "x"); // store path is a file -> mkdir fails
 	const m: any[] = [{ role: "user", content: [img("u")], timestamp: 1 }, say("ok"), { role: "user", content: [], timestamp: 2 }];
-	assert.equal(pruneImages(m, blocker), undefined, "nothing replaced, request untouched");
+	assert.equal(replaceReadImages(m, blocker), undefined, "nothing replaced, request untouched");
 	// a read image does not need the store, so it is still replaced when another image failed to persist
 	const mixed: any[] = [{ role: "user", content: [img("u")], timestamp: 1 }, call("c1", "a.png"), result("c1", "a"), say("ok")];
-	const out = pruneImages(mixed, blocker)!;
+	const out = replaceReadImages(mixed, blocker)!;
 	assert.equal(imageCount(out), 1, "user image kept");
 	assert.ok(texts(out).some((t) => t.includes('read "a.png"')), "read image replaced");
 });
@@ -120,7 +120,7 @@ test("persist failure keeps the image (never replaced without a secured copy)", 
 test("image from a tool other than read, with no path, is also stored", () => {
 	const s = store();
 	const m: any[] = [{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "screenshot", arguments: {} }] }, { role: "toolResult", toolCallId: "t1", toolName: "screenshot", content: [img("shot")] }, say("ok")];
-	const out = pruneImages(m, s)!;
+	const out = replaceReadImages(m, s)!;
 	assert.equal(imageCount(out), 0);
 	assert.ok(readFileSync(join(s, `${sha("shot").slice(0, 32)}.png`)).equals(png("shot")));
 });

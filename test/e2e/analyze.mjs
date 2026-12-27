@@ -1,5 +1,5 @@
 // Usage: node analyze.mjs <reqDir> <sessionDir>
-// Per request: image parts sent to the provider + image-prune placeholders; then image blocks kept in the session file.
+// Per request: image parts sent to the provider + read-once-images placeholders; then image blocks kept in the session file.
 import { readdirSync, readFileSync } from "node:fs";
 const [reqDir, sessDir] = process.argv.slice(2);
 const files = readdirSync(reqDir).filter((f) => /^req-\d+\.json$/.test(f)).sort((a, b) => parseInt(a.slice(4)) - parseInt(b.slice(4)));

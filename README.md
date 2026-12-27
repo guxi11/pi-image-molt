@@ -1,4 +1,4 @@
-# pi-image-prune
+# pi-read-once-images
 
 A [pi](https://pi.dev) extension that stops old images from being re-sent on every turn. As soon as the model has replied to a request that contained an image, that image is replaced — in what is sent to the model — by a short text placeholder with its hash, source path and a re-read hint.
 
@@ -13,14 +13,14 @@ A [pi](https://pi.dev) extension that stops old images from being re-sent on eve
 ## Install
 
 ```bash
-pi install npm:pi-image-prune          # once published
-pi install ./path/to/pi-image-prune    # local checkout
-pi -e ./path/to/pi-image-prune         # try it for one run, without installing
+pi install npm:pi-read-once-images      # once published
+pi install ./path/to/pi-read-once-images   # local checkout
+pi -e ./path/to/pi-read-once-images        # try it for one run, without installing
 ```
 
 `pi install` takes npm, git or a directory; it does not take a `.tgz` file (pi tries to load it as an extension and fails). To test a packed tarball, extract it or `npm install` it into a directory and install that directory.
 
-Requires pi with the `context` extension hook (developed and tested against pi 1.12.0) and Node >= 22.19. Run `pi config` to turn the extension off and on, or set `PI_IMAGE_PRUNE=0` for one run.
+Requires pi with the `context` extension hook (developed and tested against pi 1.12.0) and Node >= 22.19. Run `pi config` to turn the extension off and on, or set `PI_READ_ONCE_IMAGES=0` for one run.
 
 ## Behavior
 
@@ -51,7 +51,7 @@ If a copy cannot be secured (store not writable, size check fails) the image is 
 For an image that had no file, a `Stored copy (no original file).` sentence is added after `Source`, and the path is the store file:
 
 ```
-[image replaced after it was read: sha256:95f896a1b868, image/png, 7017 bytes. Source: "/…/image-store/95f896a1b868cbe0b0a1d91600b0058a.png". Stored copy (no original file). To see it again: read "/…/image-store/95f896a1b868cbe0b0a1d91600b0058a.png"]
+[image replaced after it was read: sha256:95f896a1b868, image/png, 7017 bytes. Source: "/…/read-once-images/95f896a1b868cbe0b0a1d91600b0058a.png". Stored copy (no original file). To see it again: read "/…/read-once-images/95f896a1b868cbe0b0a1d91600b0058a.png"]
 ```
 
 - The hash is over the bytes **as sent to the model**. pi may have resized the image first (≤ 2000 px), so it is not necessarily the hash of the file on disk. Use it to recognise "the same image", not to verify a file.
@@ -62,14 +62,14 @@ For an image that had no file, a `Stored copy (no original file).` sentence is a
 
 | Variable | Effect |
 |---|---|
-| `PI_IMAGE_PRUNE=0` | Disable the extension. |
-| `PI_IMAGE_PRUNE_STORE=<dir>` | Store directory for images without a file path. Default: `<agent dir>/image-store`, where agent dir is `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. |
-| `PI_IMAGE_PRUNE_LOG=<file>` | Debug/testing: append one JSON line (`{"replaced": <n messages>}`) per request that was changed. |
+| `PI_READ_ONCE_IMAGES=0` | Disable the extension. |
+| `PI_READ_ONCE_IMAGES_STORE=<dir>` | Store directory for images without a file path. Default: `<agent dir>/read-once-images`, where agent dir is `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. |
+| `PI_READ_ONCE_IMAGES_LOG=<file>` | Debug/testing: append one JSON line (`{"replaced": <n messages>}`) per request that was changed. |
 
 ## Privacy and persistent storage
 
 - Store files are named `<first 32 hex of sha256>.<ext>` (content-addressed: identical images share one file). Directory mode `0700`, files `0600`, written atomically (temp file + rename) and size-checked.
-- **Pasted screenshots can contain secrets** (tokens, personal data, private chats). Once an image has been replaced, its copy remains in the store indefinitely. There is no garbage collection and no encryption. Delete the directory yourself when you no longer need it, point `PI_IMAGE_PRUNE_STORE` at a tmpfs/temporary directory, or disable the extension for sensitive sessions.
+- **Pasted screenshots can contain secrets** (tokens, personal data, private chats). Once an image has been replaced, its copy remains in the store indefinitely. There is no garbage collection and no encryption. Delete the directory yourself when you no longer need it, point `PI_READ_ONCE_IMAGES_STORE` at a tmpfs/temporary directory, or disable the extension for sensitive sessions.
 - Images read through `read` are **not** copied; they are only re-readable while the original file is unchanged.
 - The session file written by pi still contains every original image in full (this extension does not touch it), so the store adds a second on-disk copy of user images.
 - Nothing is sent anywhere by this extension; it makes no network calls.
@@ -96,7 +96,7 @@ Trade-off: there is no "keep the newest N images" buffer, so even the image the 
 
 [`pi-image-compact`](https://www.npmjs.com/package/pi-image-compact) is a set of four extensions (WebP compression, request image budget, pruning after compaction, footer indicator). Compared with it, as of its 0.1.2:
 
-| | pi-image-prune | pi-image-compact |
+| | pi-read-once-images | pi-image-compact |
 |---|---|---|
 | Trigger | the model has replied after the image | request image bytes exceed a budget (16 MB → trimmed to 8 MB) |
 | What is kept | nothing but the in-flight image | newest images within the budget |
@@ -108,6 +108,8 @@ Trade-off: there is no "keep the newest N images" buffer, so even the image the 
 They solve different problems (pruning policy vs. size budget), and I have not tested loading both at once. If you only need to stay under a provider's byte limit, a budget is the more natural rule.
 
 Also on npm: [`@hank-warren/pi-image-prune`](https://www.npmjs.com/package/@hank-warren/pi-image-prune), a fork of `@ogulcancelik/pi-anthropic-image-cap` that drops the oldest images only when a size limit is crossed. Its README warns against loading it together with its upstream because both prune the same requests; the same applies between it and this package.
+
+Closest in spirit: [`LiHtCocoa/pi-image-context`](https://github.com/LiHtCocoa/pi-image-context) (GitHub only; not on npm when last checked, 2026-12-27). It keeps a sliding window of the newest `visibleImages` images (default 3), stores every image content-addressed, leaves a frozen text stub for older ones, and has adapters for the `pi-dcp` context manager, a config file and a `/imgctx` command. By default (`ingressPersist: "placeholder"`) it also removes the base64 from the stored tool result, so the session file no longer holds the image. This package differs by having no window (every answered image is replaced), never touching the session file, no config file, and no adapters. If you want a window of recent images or `pi-dcp` interop, look at that project instead.
 
 ## Development
 
